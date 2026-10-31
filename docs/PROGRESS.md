@@ -1,0 +1,128 @@
+# Progress log
+
+## 2026-10-31
+
+- REF pinned: `~/cli-continues` commit `e67ffcb` (two commits on `feat/pi-omp-cmd-support`:
+  `98f4401` short IDs + repo-root cwd, `e67ffcb` --no-tui, quick-resume tail args, dst preset,
+  Devin NULL rows, logger to stderr, banner text). TS suite: 36 files, 1408 passed, 2 skipped.
+- User decisions: divergence row 2 -> banner no longer advertises `cont <n>` (fixed in TS);
+  row 3 -> quick-resume forwards tail args (fixed in TS); row 12 -> dst honors the preset (fixed in TS).
+- Deviation from SPEC 5.1: one Cargo package (`continues`, lib + bin) instead of a 4-crate
+  workspace; module boundaries are the same (`jscompat`, `core`, `parsers`, `cli`).
+- Deviation from PLAN M0: the primary oracle is the real-data differential (`tools/oracle/oracle.mjs`
+  against the built TS `dist` at REF), because the existing TS fixture tests replicate parser logic
+  instead of running the parsers against a fake HOME. Fixture goldens for tools without local data
+  (roo-code, kilo-code) come later.
+- Oracle check: `node tools/oracle/oracle.mjs list` -> 5679 sessions, 5.26 s.
+
+### Parsers verified against the oracle (real data, byte-identical)
+
+Run 2026-10-31 at REF `09f37d3`, `scripts/diff-real.sh list` (all sources, one run) and
+`scripts/diff-real.sh handoffs --source S` per source (standard preset).
+
+| Source | list | handoffs | Notes |
+|---|---|---|---|
+| claude | 1118/1118 | 1120/1126 | the 6 misses are sessions written during the 20-min TS run (Last Active differs); rechecked alone |
+| pi | 806 | 806 | |
+| omp | 299 | 299 | |
+| droid | 637 | 637 | TS bug fixed first: structured `todo_state` arrays (TS `09f37d3`) |
+| dst | 692 | 693 | |
+| devin | 593 | 593 | SQLite read sequentially (TS and Rust raced on WAL when run in parallel) |
+| cursor | 488 | 488 | |
+| grok | 463 | 463 | |
+| opencode | 263 | 263 | |
+| cmd | 210 | 210 | |
+| amp | 31 | 31 | |
+| codex | 24 | 24 | |
+| kiro | 17 | 17 | |
+| antigravity | 12 | 12 | offline path; live RPC verified separately (below) |
+| cline | 5 | 5 | |
+| copilot | 5 | 5 | |
+| qwen-code | 4 | 4 | |
+| crush, gemini, kimi | 1 each | 1 each | |
+| total | 5670/5670, order equal | 5673 of 5679 | |
+
+Synthetic fixtures (no local data), TS and Rust run with `HOME` pointed at the fixture:
+- `tools/fixtures/cline-family.mjs`: cline 3, roo-code 4, kilo-code 4 (kilo.db with tool/file/retry/patch/
+  subtask/compaction parts, seconds timestamps, project worktree fallback, task-dir vs DB precedence),
+  list and handoffs byte-identical.
+- `tools/fixtures/antigravity-home.mjs` + `tools/fixtures/language_server_fake.mjs` (self-signed HTTPS,
+  csrf header checked): live summaries, steps, planner tool calls, trajectory tail, diff stats, brain
+  `.resolved` artifacts, legacy code_tracker logs. 6/6 handoffs byte-identical.
+
+Uncached discovery, all 5670 sessions: Rust 0.73 s / 0.81 s, TS oracle 8.65 s / 8.35 s (one machine,
+background load present; formal bench pending).
+
+- REF moved to `09f37d3` (droid structured todos fix). TS suite: 37 files, 1409 passed.
+- Hook note: the destructive-command guard reads the word for SQL table clearing inside shell heredocs as a
+  destructive command; Rust sources and docs are written with the file tools instead.
+
+### CLI layer (2026-10-31)
+
+Ported: Commander-compatible argv parsing (root options consumed anywhere, unknown options re-parsed by the
+subcommand, `pick`/`resume` forwarding as operands then unknown flags then tail args), Commander help
+formatting, `pick` (banner, star prompt, scope toggle, tool filter, session select, target select),
+`list`/`ls`, `resume`/`r`, `scan`, `rebuild`, `dump`, `inspect`, `doctor`, `grep`, `hybrid`, the 22
+quick-resume commands, all 12 forward-flag mappers, codex default `-c` args, inline/reference prompts,
+`.continues-handoff.md` + `~/.continues/contexts/<id>.md`, and the index v2 cache (`src/index.rs`).
+
+Verification (ANSI stripped, exit codes compared; `scripts/cli-compare.sh`, `scripts/inspect-compare.sh`):
+- `--help` for root and all 12 command shapes: identical.
+- 17 error paths (unknown option, excess/missing arguments, missing option value, mandatory `--packet`,
+  invalid sources, session not found with suggestions, `--debug-prompt` without `--in`, `-V`): identical.
+- `list` (table, `--json`, `--jsonl`, `--source`, `-n abc`, `-n -5`), `scan`: identical except sessions
+  being written during the run.
+- `resume --debug-prompt` inline and `--reference`, chdir failure text, both handoff files: identical
+  (fixture HOME, `tools/fixtures/antigravity-home.mjs`).
+- Forwarded flags: 105/105 identical `Command:` lines and warnings (15 targets x 7 flag sets).
+- `dump` md (cursor, 40), json (dst, 30), `--preset verbose` md (devin, 20): identical trees.
+- `inspect` full and compact for 18 sessions across all storage formats plus `--preset full` on a claude
+  session with tool-results and subagents: identical.
+- `grep`: identical on 7 queries. Divergence: TS cannot read files over V8's string limit (~512 MB) and
+  skips them silently; Rust searches them (one 654 MB claude transcript here). TS also runs out of heap
+  (4 GB) on `grep Cursor`; Rust finishes in 1.6 s / 812 MB with a line-streaming search.
+- `doctor`: identical except the Build section (divergence #17).
+- Indexed `list --jsonl` (TTL 0, incremental) equals a fresh full parse: 5684 sessions, same order.
+- Stamp change detection (temp copy of pi sessions via `PI_CODING_AGENT_SESSION_DIR`, tree stamp): new file
+  2 -> 3 sessions, appended file bytes 1496 -> 1606, removed file 3 -> 2, each picked up with TTL 0.
+- Live: stub `gemini`/`codex` on PATH for handoff spawn (args, cwd, prompt bytes, child exit 3 mapped to
+  `Command exited with code 3`), identical to TS; real `cont claude 1 -- --version` and
+  `cont codex 1 -- --version` launched the native tools in the session cwd, exit 0.
+- TUI (behavior class): `scripts/pty-smoke.py` drove banner, scope menu, session list and target menu in a
+  130x40 PTY and cancelled with Esc, exit 0.
+
+### Performance (scripts/bench.sh, 2026-10-31, two readings each)
+
+| Metric | Target | Rust reading 1 / 2 | TS |
+|---|---|---|---|
+| `--version` | < 10 ms | 0.93 / 0.93 ms | 166 ms |
+| `list --limit 5`, index fresh | < 30 ms | 15.3 / 15.0 ms | 190 ms (its 5-min index) |
+| `list --limit 5`, revalidation, files unchanged | < 150 ms | 115 / 113 ms | n/a |
+| full rebuild | < 1500 ms | 585 / 579 ms | 5093 ms |
+| rebuild peak RSS | < 300 MB | 119 / 113 MB | 520 MB |
+| dst discovery, full parse | < 800 ms | 402 / 409 ms | 3179-3268 ms (baseline) |
+| binary size | < 25 MB | 9.7 MB | n/a |
+
+Also hoisted the per-call regex builds in cline `first_xml_tag` and antigravity `port_flag` (cline 3, roo 4,
+antigravity 12 handoffs rechecked identical).
+
+Changes made to reach them: typed index records stored in final order (43 -> 15 ms warm list); stat-only
+stamps for dst, claude, pi, omp, droid, grok, cursor, cmd, qwen-code, kiro, devin (162 -> 113 ms
+revalidation); dst discovery streams zstd line by line instead of decompressing whole files (339 -> 119 MB
+peak RSS; dst list parity rechecked 693/693).
+
+### Install (2026-10-31)
+
+`scripts/install.sh`: release build, `~/.local/bin/continues` plus `cont` symlink (ahead of `~/.bun/bin`
+on PATH, so `cont` now runs Rust), TS kept as `cont-ts` -> `~/cli-continues/dist/cli.js`.
+`scripts/install.sh --uninstall` removes the three entries and the TS `cont` takes over again.
+
+### Not done / limits
+
+- No cargo golden suites (SPEC V1-V5); verification is the differential harness above plus 6 unit tests.
+- Antigravity live RPC verified only against `tools/fixtures/language_server_fake.mjs`, not the real IDE.
+- Cross-tool launches verified with stub targets; no real agent was started with a handoff prompt.
+- SIGINT outside a running child prints `Cancelled.` and exits 130 immediately (TS keeps running to the
+  end of the command with exit code 130).
+- `hybrid`: verified with stub `codex`/`devin` (success, sidekick exit 4, invalid packet, lead failure): output,
+  exit codes, sidekick packet, redaction and credential env scrubbing identical to TS.
