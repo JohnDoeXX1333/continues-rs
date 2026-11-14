@@ -386,6 +386,22 @@ pub static ADAPTERS: &[Adapter] = &[
         display: |s| format!("dsh --profile dsh-tui --resume {}", s.id),
         records_repo_root: true,
     },
+    Adapter {
+        name: "agy",
+        label: "Antigravity CLI",
+        color: hex(0x7E, 0xC8, 0xE3),
+        storage_path: "~/.gemini/antigravity-cli/",
+        env_var: Some("ANTIGRAVITY_CLI_HOME"),
+        extra_env_vars: &["GEMINI_CLI_HOME"],
+        binary: "agy",
+        fallbacks: &[],
+        parse: crate::parsers::antigravity::parse_agy,
+        extract: crate::parsers::antigravity::extract_agy,
+        native_args: |s| vec!["--conversation".to_string(), s.id.clone()],
+        cross_args: |p| vec!["-i".to_string(), p.to_string()],
+        display: |s| format!("agy --conversation {}", s.id),
+        records_repo_root: false,
+    },
 ];
 
 pub fn get(name: &str) -> Option<&'static Adapter> {

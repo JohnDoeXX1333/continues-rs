@@ -488,6 +488,7 @@ only (no observable output change). Q = needs the user's decision before M7.
 | 18 | `supportsCwdLookup` is declared but never read | not ported |
 | 19 | `grep` reads whole files as one string; files over ~512 MB fail silently, and a broad term can exhaust the 4 GB heap | F (Rust streams lines; finds hits TS misses) |
 | 20 | First SIGINT prints a cancel line and the command keeps running | F (Rust exits 130 at once; children still own Ctrl+C) |
+| 21 | Antigravity: the IDE parser only read `conversations/*.pb`, `brain/` and `state.vscdb`, so conversations stored as `conversations/<id>.db` showed as "Antigravity conversation <id>" dated 1970, and Antigravity CLI (`agy`) sessions in `~/.gemini/antigravity-cli` were not found at all (findings: `docs/extract/antigravity-agy-store.md`) | T (TS `f65dd04`: new source `agy`; IDE reads `.db` conversations and `agyhub_summaries_proto.pb`; ownership by file location so mirrored index rows never list a conversation twice), then ported |
 
 New rows are added whenever a port step finds a TS quirk. Each row cites its `file:line`.
 

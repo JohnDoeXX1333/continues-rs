@@ -3,9 +3,9 @@
 use crate::js::{self, Date};
 use serde_json::{Map, Value};
 
-pub const TOOL_NAMES: [&str; 22] = [
+pub const TOOL_NAMES: [&str; 23] = [
     "claude", "codex", "copilot", "gemini", "opencode", "droid", "cursor", "amp", "kiro", "crush", "cline",
-    "roo-code", "kilo-code", "antigravity", "kimi", "qwen-code", "pi", "omp", "devin", "cmd", "grok", "dst",
+    "roo-code", "kilo-code", "antigravity", "kimi", "qwen-code", "pi", "omp", "devin", "cmd", "grok", "dst", "agy",
 ];
 
 pub fn is_source(s: &str) -> bool {

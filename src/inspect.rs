@@ -24,7 +24,7 @@ fn session_format(s: &Session) -> &'static str {
             "binary"
         }
         "gemini" | "amp" | "kiro" | "cline" | "roo-code" | "kilo-code" => "json",
-        "crush" | "opencode" | "devin" => "sqlite",
+        "crush" | "opencode" | "devin" | "agy" => "sqlite",
         "copilot" => "yaml",
         _ => "jsonl",
     }

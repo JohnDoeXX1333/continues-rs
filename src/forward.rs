@@ -238,6 +238,7 @@ pub fn mapper_for(tool: &str) -> Option<Mapper> {
         "crush" => map_crush,
         "kimi" => map_kimi,
         "grok" => map_grok,
+        "agy" => map_agy,
         _ => return None,
     })
 }
@@ -687,4 +688,40 @@ pub fn default_init_args(target: &str, forwarded: &[String]) -> Vec<String> {
         d.extend(["-c".into(), "model_supports_reasoning_summaries=true".into()]);
     }
     d
+}
+
+/// Antigravity CLI flags (`agy --help`, 1.5.6): --dangerously-skip-permissions, --model,
+/// --mode (accept-edits|auto|plan), repeatable --add-dir, --agent, --sandbox.
+fn map_agy(c: &mut Ctx) -> (Vec<String>, Vec<String>) {
+    let mut args = vec![];
+    let au = auto(c);
+    if !au.is_empty() {
+        c.consume(&au);
+        args.push("--dangerously-skip-permissions".into());
+    }
+    push_model(c, &mut args);
+    let explicit = lower(c.latest_string(&[PermissionMode, Mode]));
+    let plans = plan_occ(c);
+    match explicit.filter(|m| ["accept-edits", "auto", "plan"].contains(&m.as_str())) {
+        Some(m) => {
+            c.consume_keys(&[PermissionMode, Mode]);
+            args.extend(["--mode".into(), m]);
+        }
+        None if !plans.is_empty() => {
+            c.consume(&plans);
+            args.extend(["--mode".into(), "plan".into()]);
+        }
+        None => {}
+    }
+    let dirs = c.consume_all_csv(&[AddDir, IncludeDirectories]);
+    push_each(&mut args, "--add-dir", dirs);
+    push_latest(c, &mut args, &[Agent], "--agent");
+    if let Some(sb) = c.latest(&[Sandbox]) {
+        let n = crate::js::to_lower(&sb.value.js_string());
+        if sb.value == Val::True || ["true", "1", "yes", "on", "enabled"].contains(&n.as_str()) {
+            c.consume_keys(&[Sandbox]);
+            args.push("--sandbox".into());
+        }
+    }
+    (args, vec![])
 }

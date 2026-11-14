@@ -11,7 +11,7 @@ starting in about 1 ms instead of about 170 ms.
 
 Claude Code, Codex CLI, GitHub Copilot CLI, Gemini CLI, OpenCode, Factory Droid, Cursor AI, Amp, Kiro,
 Crush, Cline, Roo Code, Kilo Code, Antigravity, Kimi CLI, Qwen Code, Pi, Oh My Pi, Devin CLI,
-CommandCode, Grok and DeepSeek Harness (22 in total).
+CommandCode, Grok, DeepSeek Harness and Antigravity CLI (`agy`) (23 in total).
 
 ## Install
 

@@ -18,6 +18,10 @@ use std::time::{Duration, Instant};
 type Rec = Map<String, Value>;
 
 const SOURCE: &str = "antigravity";
+const CLI_SOURCE: &str = "agy";
+/// Per-store summary index files (same message shape as the `state.vscdb` trajectory summaries).
+const IDE_SUMMARY_FILE: &str = "agyhub_summaries_proto.pb";
+const CLI_SUMMARY_FILE: &str = "jetbox_summaries_proto.pb";
 const SUMMARY_STATE_KEYS: &[&str] =
     &["antigravityUnifiedStateSync.trajectorySummaries", "unifiedStateSync.trajectorySummaries"];
 const BRAIN_ARTIFACT_BASE_FILES: &[&str] = &["task.md", "implementation_plan.md", "walkthrough.md"];
@@ -185,6 +189,15 @@ fn brain_root() -> String {
     util::join(&root(), &["brain"])
 }
 
+/// Antigravity CLI (`agy`) store: same layout as the IDE store, separate files.
+fn cli_root() -> String {
+    if let Some(e) = std::env::var("ANTIGRAVITY_CLI_HOME").ok().map(|v| js::trim(&v).to_string()).filter(|v| !v.is_empty()) {
+        return expand_home(&e);
+    }
+    let configured = util::env_nonempty("GEMINI_CLI_HOME").unwrap_or_else(util::home_str);
+    util::join(&configured, &[".gemini", "antigravity-cli"])
+}
+
 fn state_db_paths() -> Vec<String> {
     if let Some(e) = std::env::var("ANTIGRAVITY_STATE_DB").ok().map(|v| js::trim(&v).to_string()).filter(|v| !v.is_empty())
     {
@@ -233,6 +246,8 @@ struct Record {
     brain_dir: Option<String>,
     legacy_path: Option<String>,
     state: Option<Summary>,
+    /// Entry from the store's own summary proto file (agyhub/jetbox).
+    store: Option<Summary>,
     live: Option<Summary>,
 }
 
@@ -277,20 +292,76 @@ fn has_brain_artifacts(dir: &str) -> bool {
     BRAIN_ARTIFACT_BASE_FILES.iter().any(|b| find_brain_artifact(dir, b).is_some())
 }
 
-fn discover_conversations(r: &mut Records) {
-    let dir = util::join(&root(), &["conversations"]);
+/// Conversation stores: legacy encrypted `<id>.pb` and per-conversation SQLite `<id>.db`.
+fn discover_conversations(r: &mut Records, store_root: &str) {
+    let dir = util::join(store_root, &["conversations"]);
     for (name, is_file, _) in read_dir_entries(&dir) {
-        if !is_file || !name.ends_with(".pb") {
+        let ext = if name.ends_with(".pb") {
+            ".pb"
+        } else if name.ends_with(".db") {
+            ".db"
+        } else {
+            continue;
+        };
+        if !is_file {
             continue;
         }
-        let id = util::basename_ext(&name, ".pb");
+        let id = util::basename_ext(&name, ext);
+        if ext == ".db"
+            && r.idx.get(&id).is_some_and(|i| r.list[*i].conversation_path.as_deref().is_some_and(|p| p.ends_with(".pb")))
+        {
+            continue;
+        }
         let p = util::join(&dir, &[&name]);
         r.add(&id, |rec| rec.conversation_path = Some(p));
     }
 }
 
-fn discover_brain(r: &mut Records) {
-    let dir = brain_root();
+/// Store summary file (`1 { 1: id, 2: summary }` repeated); only ids whose files live in this store.
+fn discover_store_summaries(r: &mut Records, file: &str) {
+    let Ok(bytes) = std::fs::read(file) else { return };
+    let mut off = 0;
+    while off < bytes.len() {
+        let Some((tag, o)) = read_varint(&bytes, off) else { break };
+        off = o;
+        let (field, wire) = (to_u32(tag) >> 3, to_u32(tag) & 7);
+        if field != 1 || wire != 2 {
+            let Some(o) = skip_field(&bytes, off, wire) else { break };
+            off = o;
+            continue;
+        }
+        let Some((entry, o)) = read_ld(&bytes, off) else { break };
+        off = o;
+        let (mut id, mut summary): (Option<String>, Option<&[u8]>) = (None, None);
+        let mut eo = 0;
+        while eo < entry.len() {
+            let Some((t, o)) = read_varint(entry, eo) else { break };
+            eo = o;
+            let (ef, ew) = (to_u32(t) >> 3, to_u32(t) & 7);
+            if ew == 2 && (ef == 1 || ef == 2) {
+                let Some((v, o)) = read_ld(entry, eo) else { break };
+                eo = o;
+                if ef == 1 {
+                    id = utf8(v);
+                } else {
+                    summary = Some(v);
+                }
+                continue;
+            }
+            let Some(o) = skip_field(entry, eo, ew) else { break };
+            eo = o;
+        }
+        let (Some(id), Some(summary)) = (id, summary) else { continue };
+        if !r.idx.contains_key(&id) {
+            continue;
+        }
+        let parsed = state_summary_from_proto(summary);
+        r.add(&id, |rec| rec.store = Some(parsed));
+    }
+}
+
+fn discover_brain(r: &mut Records, store_root: &str) {
+    let dir = util::join(store_root, &["brain"]);
     let uuidish = crate::re!(r"^(?i)[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$");
     for (name, _, is_dir) in read_dir_entries(&dir) {
         if !is_dir {
@@ -1061,7 +1132,7 @@ fn brain_artifact_paths(dir: Option<&str>) -> Vec<String> {
     BRAIN_ARTIFACT_BASE_FILES.iter().filter_map(|b| find_brain_artifact(dir, b)).collect()
 }
 
-fn session_from_record(rec: &Record) -> Option<Session> {
+fn session_from_record(rec: &Record, source: &str, store_root: &str) -> Option<Session> {
     if let Some(lp) = &rec.legacy_path {
         return legacy_session(lp, Some(&rec.id));
     }
@@ -1075,27 +1146,36 @@ fn session_from_record(rec: &Record) -> Option<Session> {
     let (bytes, st_created, st_updated) = path_stats(&stat_paths);
     let live = rec.live.as_ref();
     let state = rec.state.as_ref();
+    let store = rec.store.as_ref();
     let title = live
         .and_then(|l| l.title.clone())
         .or_else(|| state.and_then(|s| s.title.clone()))
+        .or_else(|| store.and_then(|s| s.title.clone()))
         .or_else(|| title_from_brain(rec.brain_dir.as_deref()));
     let cwd = live
         .and_then(|l| l.cwd.clone())
         .or_else(|| state.and_then(|s| s.cwd.clone()))
+        .or_else(|| store.and_then(|s| s.cwd.clone()))
         .or_else(|| cwd_from_brain(rec.brain_dir.as_deref()))
         .unwrap_or_default();
     let created = live
         .and_then(|l| l.created)
         .or_else(|| state.and_then(|s| s.created))
+        .or_else(|| store.and_then(|s| s.created))
         .or(st_created)
         .or(st_updated)
         .unwrap_or(Date::from_ms(0.0));
-    let updated = live.and_then(|l| l.updated).or_else(|| state.and_then(|s| s.updated)).or(st_updated).unwrap_or(created);
+    let updated = live
+        .and_then(|l| l.updated)
+        .or_else(|| state.and_then(|s| s.updated))
+        .or_else(|| store.and_then(|s| s.updated))
+        .or(st_updated)
+        .unwrap_or(created);
     let summary = util::clean_summary(
         &title.unwrap_or_else(|| format!("Antigravity conversation {}", js::slice(&rec.id, 0, Some(8)))),
         80,
     );
-    let mut s = Session::new(SOURCE);
+    let mut s = Session::new(source);
     s.order = RECORD_ORDER;
     s.id = rec.id.clone();
     s.repo = Some(util::repo_from_cwd(&cwd));
@@ -1103,11 +1183,12 @@ fn session_from_record(rec: &Record) -> Option<Session> {
     s.lines = live
         .and_then(|l| l.step_count)
         .or_else(|| state.and_then(|st| st.step_count))
+        .or_else(|| store.and_then(|st| st.step_count))
         .unwrap_or(artifacts.len() as f64);
     s.bytes = bytes;
     s.created_at = created;
     s.updated_at = updated;
-    s.original_path = rec.conversation_path.clone().or_else(|| rec.brain_dir.clone()).unwrap_or_else(root);
+    s.original_path = rec.conversation_path.clone().or_else(|| rec.brain_dir.clone()).unwrap_or_else(|| store_root.to_string());
     s.summary = Some(summary);
     s.model = live.and_then(|l| l.model.clone()).filter(|m| !m.is_empty());
     Some(s)
@@ -1141,13 +1222,28 @@ fn legacy_session(path: &str, prefixed: Option<&str>) -> Option<Session> {
 }
 
 pub fn parse(_o: &ParseOptions) -> Vec<Session> {
+    let ide = root();
     let mut r = Records::default();
-    discover_conversations(&mut r);
-    discover_brain(&mut r);
+    discover_conversations(&mut r, &ide);
+    discover_brain(&mut r, &ide);
+    discover_store_summaries(&mut r, &util::join(&ide, &[IDE_SUMMARY_FILE]));
     discover_state(&mut r);
     discover_live(&mut r);
     discover_legacy(&mut r);
-    let mut out: Vec<Session> = r.list.iter().filter_map(session_from_record).collect();
+    let mut out: Vec<Session> = r.list.iter().filter_map(|rec| session_from_record(rec, SOURCE, &ide)).collect();
+    util::sort_by_updated_desc(&mut out);
+    out
+}
+
+/// Antigravity CLI (`agy`) sessions, found offline in its own store (its language server runs inside
+/// the CLI process, so there is no RPC to discover them).
+pub fn parse_agy(_o: &ParseOptions) -> Vec<Session> {
+    let cli = cli_root();
+    let mut r = Records::default();
+    discover_conversations(&mut r, &cli);
+    discover_brain(&mut r, &cli);
+    discover_store_summaries(&mut r, &util::join(&cli, &[CLI_SUMMARY_FILE]));
+    let mut out: Vec<Session> = r.list.iter().filter_map(|rec| session_from_record(rec, CLI_SOURCE, &cli)).collect();
     util::sort_by_updated_desc(&mut out);
     out
 }
@@ -1643,4 +1739,105 @@ pub fn extract(s: &Session, cfg: &Config) -> Result<Context, String> {
         }
     }
     offline_context(s, cfg)
+}
+
+// ── Antigravity CLI (`agy`) context ──────────────────────────────────────────
+
+/// `blobText`: TEXT as is, BLOB (byte array) decoded as UTF-8.
+fn blob_text(v: Option<&Value>) -> String {
+    match v {
+        Some(Value::String(s)) => s.clone(),
+        Some(Value::Array(a)) => {
+            let b: Vec<u8> = a.iter().map(|x| x.as_u64().unwrap_or(0) as u8).collect();
+            String::from_utf8_lossy(&b).into_owned()
+        }
+        _ => String::new(),
+    }
+}
+
+/// `[[stepIndex, byteOffset], ...]` from the FTS offset columns.
+fn step_offsets(v: Option<&Value>) -> Vec<(f64, f64)> {
+    let t = blob_text(v);
+    if t.is_empty() {
+        return vec![];
+    }
+    let Some(Value::Array(a)) = js::parse(&t) else { return vec![] };
+    a.iter()
+        .filter_map(|p| {
+            let p = p.as_array()?;
+            Some((p.first()?.as_f64()?, p.get(1)?.as_f64()?))
+        })
+        .collect()
+}
+
+/// Split an FTS body into per-step texts at UTF-8 byte offsets (`Buffer.subarray` clamps).
+fn split_step_body(body: Option<&Value>, offs: &[(f64, f64)]) -> Vec<(f64, String)> {
+    let text = blob_text(body);
+    let bytes = text.as_bytes();
+    let len = bytes.len() as f64;
+    let clamp = |x: f64| x.max(0.0).min(len) as usize;
+    offs.iter()
+        .enumerate()
+        .map(|(i, (step, start))| {
+            let end = offs.get(i + 1).map(|o| o.1).unwrap_or(len);
+            let (a, b) = (clamp(*start), clamp(start.max(end)));
+            (*step, js::trim(&String::from_utf8_lossy(&bytes[a..b.max(a)])).to_string())
+        })
+        .collect()
+}
+
+/// Transcript from the CLI store's full-text index (`conversations_fts_content`).
+fn agy_indexed_messages(store_root: &str, id: &str) -> Vec<Message> {
+    let Some(db) = sqlite::open_ro(&util::join(store_root, &["conversation_summaries.db"])) else { return vec![] };
+    let Ok(rows) = sqlite::all(
+        &db,
+        "SELECT c1, c8, c9, c13, c14 FROM conversations_fts_content WHERE c0 = ? AND c1 >= 0 ORDER BY c1",
+        &[&id],
+    ) else {
+        return vec![];
+    };
+    let mut pieces: Vec<(f64, f64, Role, String)> = vec![];
+    for row in &rows {
+        for (step, t) in split_step_body(row.get("c13"), &step_offsets(row.get("c8"))) {
+            pieces.push((step, 0.0, Role::User, t));
+        }
+        for (step, t) in split_step_body(row.get("c14"), &step_offsets(row.get("c9"))) {
+            pieces.push((step, 1.0, Role::Assistant, t));
+        }
+    }
+    pieces.retain(|p| !p.3.is_empty());
+    util::stable_sort_by(&mut pieces, |a, b| {
+        let d = a.0 - b.0;
+        if d != 0.0 { d } else { a.1 - b.1 }
+    });
+    pieces.into_iter().map(|p| Message::new(p.2, p.3)).collect()
+}
+
+pub fn extract_agy(s: &Session, cfg: &Config) -> Result<Context, String> {
+    let cli = cli_root();
+    let brain = util::join(&cli, &["brain", &s.id]);
+    let artifacts = util::exists(&brain).then(|| offline_artifacts(Some(&brain)));
+    let indexed = agy_indexed_messages(&cli, &s.id);
+    let messages = if !indexed.is_empty() { indexed } else { artifacts.as_ref().map(|a| a.0.clone()).unwrap_or_default() };
+    let recent = util::trim_messages(&messages, cfg.recent_messages);
+    let pending: Vec<String> =
+        artifacts.map(|a| a.1).unwrap_or_default().into_iter().take(cfg.pending_tasks.max_tasks).collect();
+    let notes = messages.is_empty().then(|| Notes {
+        compact_summary: Some(format!(
+            "No transcript text was indexed for this Antigravity CLI conversation. Resume it natively with `agy --conversation {}`.",
+            s.id
+        )),
+        ..Default::default()
+    });
+    let md = markdown::generate(s, &recent, &[], &pending, &[], notes.as_ref(), cfg, &[])?;
+    Ok(Context {
+        session: s.clone(),
+        recent_messages: recent,
+        files_modified: vec![],
+        pending_tasks: pending,
+        tool_summaries: vec![],
+        notes,
+        timeline: vec![],
+        markdown: md,
+    })
 }

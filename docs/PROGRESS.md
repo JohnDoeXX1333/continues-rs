@@ -126,3 +126,54 @@ on PATH, so `cont` now runs Rust), TS kept as `cont-ts` -> `~/cli-continues/dist
   end of the command with exit code 130).
 - `hybrid`: verified with stub `codex`/`devin` (success, sidekick exit 4, invalid packet, lead failure): output,
   exit codes, sidekick packet, redaction and credential env scrubbing identical to TS.
+
+## 2026-11-14: Antigravity CLI (`agy`) and the shared conversation stores
+
+Findings: `docs/extract/antigravity-agy-store.md` (raw probes of `agy` 1.5.6, both stores, one live
+`agy -p` run in `/tmp/agy-scratch` with before/after `ls -la --time-style=full-iso` snapshots).
+
+Decision: `agy` is its own source, not a launch mode of `antigravity`. It has its own store
+(`~/.gemini/antigravity-cli`), binary and resume flag (`agy --conversation <id>`), its language server runs
+inside the CLI process (no RPC discovery), and `agy --conversation <IDE id>` fails ("not found in any
+store"), so IDE sessions cannot resume through it. Each store's index mirrors the other's conversations;
+a conversation belongs to the store that holds `conversations/<id>.(db|pb)` or `brain/<id>/`, so mirrored
+rows are never listed twice (532 ids appear in both indexes; 0 duplicates listed).
+
+TS first (`~/cli-continues` branch `feat/agy-cli`, commit `f65dd04`, REF updated):
+- 4 new tests in `src/__tests__/antigravity-parser.test.ts`, red before the change (`parseAgySessions is
+  not a function`, missing `agy` adapter, IDE `.db` session without title/cwd), green after.
+- Full suite: 37 files, 1501 passed, 2 skipped (`npx vitest run`, 2026-11-14). `tsc --noEmit` clean,
+  biome clean except the pre-existing `doctor.ts` info.
+- IDE extraction unchanged: old TS (09f37d3, temporary worktree) vs new on the 40 real IDE sessions: same
+  ids, conversation/artifact/summary body identical in 40/40; 33 differ only in the overview, summary line
+  and origin block (corrected titles, dates and `.db` paths).
+
+Rust port (branch `feat/agy-cli`): `parse_agy`/`extract_agy`, IDE store summaries and `.db`
+conversations in `src/parsers/antigravity.rs`, `agy` in the registry, `map_agy` in `src/forward.rs`,
+`agy` -> sqlite in `inspect`.
+
+Proof (2026-11-14):
+- `scripts/diff-real.sh list|handoffs --source antigravity`: 40/40 and 40/40; `--source agy`: 501/501 and
+  501/501, order equal. 424 of 501 `agy` handoffs carry a conversation; the other 77 have no indexed text
+  (no title or preview in either index either).
+- Fixture (`tools/fixtures/antigravity-home.mjs`, now with an IDE `.db` conversation, both summary proto
+  files with mirrored rows, and a CLI full-text index with multibyte text): antigravity handoffs 7/7, agy
+  list 2/2 and handoffs 2/2.
+- CLI compare on the fixture HOME (ANSI stripped, exit codes): `list --rebuild`, `list --source agy`
+  (table and `--json`), `resume legacy:proj:sess1 --in agy --debug-prompt` (inline and `--reference`),
+  `resume 77777777 --in claude --debug-prompt`, the `Command:` line with forwarded flags
+  (`continues resume legacy:proj:sess1 --in agy --dangerously-skip-permissions --model gemini-4 --mode plan
+  --add-dir a --add-dir b --sandbox --effort high`), `resume 77777777` (`Command: agy --conversation …`),
+  `agy 1`, `inspect`, `grep --source agy`: all identical.
+- Stub `agy` on a temporary PATH, identical argv from TS and Rust: native `agy --conversation <id>
+  --effort high` in the session cwd; handoff `agy --dangerously-skip-permissions --model gemini-4 -i <prompt>`.
+- Live, IDE closed (no `language_server_*` process): the scratch session `f1019daf` is first in
+  `cont list --source agy`; `cont agy 1` launched `agy`, whose log shows `Resuming conversation
+  f1019daf-…`; conversation count 500 before and after.
+- Revalidation with the new source: 128 / 124 ms (target < 150 ms); `agy` discovery about 28 ms.
+
+Side effect of the live run: `agy` keeps at most 500 conversations. After the test session became the
+501st, the next `agy` start removed the oldest CLI conversation, `86dcc412-…` ("Passport Image Data
+Extraction", 2026-08-11): its `.db` and brain directory are gone, its index row remains. No backup existed.
+
+Not done: discovery with the IDE open (needs the IDE running).
