@@ -209,3 +209,22 @@ Proof (2026-12-09):
 
 Limits: subagent child sessions (`parent_session_id`) and `git_commit` are unverified (none locally).
 The live check shows `vibe` opened the session, not that a further turn works.
+
+### Benchmark rerun (scripts/bench.sh, 2026-12-09, commit 9c47f28, 24 sources, 5378 sessions)
+
+Machine load average about 3 during the run. TS is `~/cli-continues` at `e4c691a` on Node v26.13.1.
+
+| Metric | Target | Rust reading 1 / 2 | TS |
+|---|---|---|---|
+| `--version` | < 10 ms | 1.0 / 1.1 ms | 172 ms |
+| `list --limit 5`, index fresh | < 30 ms | 14.7 / 14.4 ms | 192 ms (its 5-min index) |
+| `list --limit 5`, revalidation, files unchanged | < 150 ms | 97 / 100 ms | n/a |
+| full rebuild | < 1500 ms | 629 / 593 ms | 4821 ms |
+| rebuild peak RSS | < 300 MB | 111 / 119 MiB | 548 MiB |
+| dst discovery, full parse | < 800 ms | 434 / 401 ms | not rerun |
+| binary size | < 25 MB | 9.74 MB | n/a |
+
+The first rebuild reading was noisy (plus or minus 60 ms). Earlier revalidation readings for comparison:
+113 to 115 ms on 2026-10-31 (22 sources, 5684 sessions) and 124 to 128 ms on 2026-11-14 (23 sources, with
+501 `agy` conversations). The session set differs between runs (356 `agy` conversations were archived on
+2026-11-14), so these are not a controlled comparison.

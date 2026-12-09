@@ -54,14 +54,15 @@ changed sources are parsed again. `cont rebuild` or `--rebuild` parses everythin
 
 ## Performance
 
-Measured on one workstation with about 5,700 local sessions (`scripts/bench.sh`, two readings each):
+Measured on one workstation with 5,378 local sessions across 24 tools (`scripts/bench.sh`, 2026-12-09,
+two readings each, Node v26.13.1 for the TypeScript column):
 
 | Operation | Rust | TypeScript |
 |---|---|---|
-| `--version` | 0.93 ms | 166 ms |
-| `list --limit 5`, cached | 15 ms | 190 ms |
-| `list --limit 5`, cache revalidated, no changes | 113 ms | n/a |
-| full rebuild | 0.58 s, 119 MB peak | 5.09 s, 520 MB peak |
+| `--version` | 1.0 ms | 172 ms |
+| `list --limit 5`, cached | 14 to 15 ms | 192 ms |
+| `list --limit 5`, cache revalidated, no changes | 97 to 100 ms | n/a |
+| full rebuild | 0.59 to 0.63 s, 119 MiB peak | 4.82 s, 548 MiB peak |
 | release binary | 9.7 MB | n/a |
 
 ## Verification
