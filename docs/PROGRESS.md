@@ -177,3 +177,35 @@ Side effect of the live run: `agy` keeps at most 500 conversations. After the te
 Extraction", 2026-08-11): its `.db` and brain directory are gone, its index row remains. No backup existed.
 
 Not done: discovery with the IDE open (needs the IDE running).
+
+## 2026-12-09: Mistral Vibe (`vibe`)
+
+Findings: `docs/extract/vibe-store.md` (vibe 3.2.1, 30 local sessions, read-only probes).
+
+TS first (`~/cli-continues` branch `feat/agy-cli`, commit `e4c691a`, REF updated):
+- `src/__tests__/vibe-parser.test.ts`: 5 tests, red before the parser existed (`Cannot find module
+  '../parsers/vibe.js'`), green after. Full suite: 38 files, 1598 passed, 2 skipped (`npx vitest run`).
+  `tsc --noEmit` clean, biome clean except the pre-existing `doctor.ts` info.
+
+Rust port: `src/parsers/vibe.rs`, `vibe` in the registry, `map_vibe` in `src/forward.rs`, `vibe` -> binary
+(directory-backed) in `inspect`.
+
+Proof (2026-12-09):
+- `scripts/diff-real.sh list --source vibe`: 30/30 (29 on the rerun; the 30th was touched by the live
+  check and skipped as recent); `handoffs --source vibe`: 30/30 with presets standard, minimal and full.
+- `scripts/diff-real.sh list` over every source: 5368 sessions, order equal, 0 mismatches.
+- Fixture (`tools/fixtures/vibe-home.mjs`: journal deltas after the snapshot, failed effect, new-file
+  write, process.start, unknown tool, multibyte text, title and branch, non-sessions): list 3/3,
+  handoffs 3/3.
+- CLI compare on the fixture HOME (ANSI stripped, exit codes): `list --rebuild`, `list --source vibe
+  --json`, `resume cccccccc --in claude --debug-prompt` (inline and `--reference` into gemini), `resume
+  bbbbbbbb --in vibe`, `resume aaaaaaaa --in codex --yolo`, `resume cccccccc` (`Command: vibe --resume
+  cccccccc-…`), `vibe 2`, `inspect`, `grep --source vibe`, `--preset full dump vibe`: all identical.
+- Stub `vibe` on a temporary PATH, identical argv from TS and Rust: native `vibe --resume <id> --trust`;
+  handoff `vibe --auto-approve --model devstral --add-dir a --add-dir b <prompt>`.
+- Live: `cont vibe 1` in a PTY (no prompt sent, Ctrl+C) started the real `vibe`, which updated
+  `meta.json` of that session (`52c89810`) at launch; session count 30 before and after.
+- Speed: `vibe` discovery 8 ms; revalidation with all 24 sources 96 / 94 ms (target < 150 ms).
+
+Limits: subagent child sessions (`parent_session_id`) and `git_commit` are unverified (none locally).
+The live check shows `vibe` opened the session, not that a further turn works.

@@ -17,3 +17,4 @@ pub mod kiro;
 pub mod opencode;
 pub mod pi;
 pub mod qwen;
+pub mod vibe;

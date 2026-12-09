@@ -239,6 +239,7 @@ pub fn mapper_for(tool: &str) -> Option<Mapper> {
         "kimi" => map_kimi,
         "grok" => map_grok,
         "agy" => map_agy,
+        "vibe" => map_vibe,
         _ => return None,
     })
 }
@@ -723,5 +724,26 @@ fn map_agy(c: &mut Ctx) -> (Vec<String>, Vec<String>) {
             args.push("--sandbox".into());
         }
     }
+    (args, vec![])
+}
+
+/// Mistral Vibe flags (`vibe --help`, 3.2.1): --auto-approve, --approval-policy
+/// (ask|accept-edits|smart-approve|auto-approve), --model, repeatable --add-dir, --agent, --workdir.
+fn map_vibe(c: &mut Ctx) -> (Vec<String>, Vec<String>) {
+    let mut args = vec![];
+    let au = auto(c);
+    let policy = lower(c.latest_string(&[ApprovalMode, PermissionMode]));
+    if !au.is_empty() {
+        c.consume(&au);
+        args.push("--auto-approve".into());
+    } else if let Some(p) = policy.filter(|p| ["ask", "accept-edits", "smart-approve", "auto-approve"].contains(&p.as_str())) {
+        c.consume_keys(&[ApprovalMode, PermissionMode]);
+        args.extend(["--approval-policy".into(), p]);
+    }
+    push_model(c, &mut args);
+    let dirs = c.consume_all_csv(&[AddDir, IncludeDirectories]);
+    push_each(&mut args, "--add-dir", dirs);
+    push_latest(c, &mut args, &[Agent], "--agent");
+    push_latest(c, &mut args, &[Cd, Workspace], "--workdir");
     (args, vec![])
 }

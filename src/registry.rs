@@ -402,6 +402,22 @@ pub static ADAPTERS: &[Adapter] = &[
         display: |s| format!("agy --conversation {}", s.id),
         records_repo_root: false,
     },
+    Adapter {
+        name: "vibe",
+        label: "Mistral Vibe",
+        color: hex(0xFA, 0x52, 0x0F),
+        storage_path: "~/.vibe/logs/session/unified/",
+        env_var: Some("VIBE_HOME"),
+        extra_env_vars: &[],
+        binary: "vibe",
+        fallbacks: &[],
+        parse: crate::parsers::vibe::parse,
+        extract: crate::parsers::vibe::extract,
+        native_args: |s| vec!["--resume".to_string(), s.id.clone()],
+        cross_args: |p| vec![p.to_string()],
+        display: |s| format!("vibe --resume {}", s.id),
+        records_repo_root: false,
+    },
 ];
 
 pub fn get(name: &str) -> Option<&'static Adapter> {
